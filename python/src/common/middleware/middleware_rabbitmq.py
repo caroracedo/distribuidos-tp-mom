@@ -1,14 +1,107 @@
 import pika
-import random
-import string
-from .middleware import MessageMiddlewareQueue, MessageMiddlewareExchange
+from .middleware import (
+    MessageMiddlewareQueue,
+    MessageMiddlewareExchange,
+    MessageMiddlewareDisconnectedError,
+    MessageMiddlewareMessageError,
+    MessageMiddlewareCloseError,
+)
+
+RABBITMQ_CONNECTION_ERRORS = (
+    pika.exceptions.AMQPConnectionError,
+    pika.exceptions.AMQPChannelError,
+    pika.exceptions.StreamLostError,
+)
+
 
 class MessageMiddlewareQueueRabbitMQ(MessageMiddlewareQueue):
 
     def __init__(self, host, queue_name):
-        pass
+        """
+        Initializes the connection to the RabbitMQ server and declares the queue.
+        """
+        self.connection = pika.BlockingConnection(pika.ConnectionParameters(host=host))
+        self.channel = self.connection.channel()
+        self.queue_name = queue_name
+        self.channel.queue_declare(queue=self.queue_name)
+
+    def send(self, message):
+        """
+        Sends a message to the queue.
+        If the connection to the middleware is lost, it raises MessageMiddlewareDisconnectedError.
+        If an internal error occurs that cannot be resolved, it raises MessageMiddlewareMessageError.
+        """
+        try:
+            self.channel.basic_publish(
+                exchange="", routing_key=self.queue_name, body=message
+            )
+        except RABBITMQ_CONNECTION_ERRORS as e:
+            raise MessageMiddlewareDisconnectedError(
+                f"The connection to the middleware was lost: {e}"
+            )
+        except Exception as e:
+            raise MessageMiddlewareMessageError(
+                f"An internal error occurred while sending: {e}"
+            )
+
+    def start_consuming(self, on_message_callback):
+        """
+        Starts consuming messages from the queue or exchange and invokes the callback for each message received.
+        The callback receives the message body, an ack function, and a nack function as parameters.
+        If the connection to the middleware is lost, it raises MessageMiddlewareDisconnectedError.
+        If an internal error occurs that cannot be resolved, it raises MessageMiddlewareMessageError.
+        """
+
+        def ack_nack_callback_adapter(ch, method, properties, body):
+            def ack_message():
+                ch.basic_ack(delivery_tag=method.delivery_tag)
+
+            def nack_message():
+                ch.basic_nack(delivery_tag=method.delivery_tag)
+
+            on_message_callback(body, ack_message, nack_message)
+
+        try:
+            self.channel.basic_qos(prefetch_count=1)
+            self.channel.basic_consume(
+                queue=self.queue_name, on_message_callback=ack_nack_callback_adapter
+            )
+            self.channel.start_consuming()
+        except RABBITMQ_CONNECTION_ERRORS as e:
+            raise MessageMiddlewareDisconnectedError(
+                f"The connection to the middleware was lost: {e}"
+            )
+        except Exception as e:
+            raise MessageMiddlewareMessageError(
+                f"An internal error occurred while consuming: {e}"
+            )
+
+    def stop_consuming(self):
+        """
+        Stops consuming messages from the queue or exchange.
+        If the connection to the middleware is lost, it raises MessageMiddlewareDisconnectedError.
+        """
+        try:
+            self.channel.stop_consuming()
+        except RABBITMQ_CONNECTION_ERRORS as e:
+            raise MessageMiddlewareDisconnectedError(
+                f"The connection to the middleware was lost: {e}"
+            )
+
+    def close(self):
+        """
+        Closes the connection to the RabbitMQ server.
+        If an internal error occurs that cannot be resolved, it raises MessageMiddlewareCloseError.
+        """
+        try:
+            self.connection.close()
+        except Exception as e:
+            raise MessageMiddlewareCloseError(
+                f"An error occurred while closing the connection: {e}"
+            )
+
 
 class MessageMiddlewareExchangeRabbitMQ(MessageMiddlewareExchange):
-    
+
     def __init__(self, host, exchange_name, routing_keys):
         pass
