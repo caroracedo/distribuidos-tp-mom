@@ -14,35 +14,7 @@ RABBITMQ_CONNECTION_ERRORS = (
 )
 
 
-class MessageMiddlewareQueueRabbitMQ(MessageMiddlewareQueue):
-
-    def __init__(self, host, queue_name):
-        """
-        Initializes the connection to the RabbitMQ server and declares the queue.
-        """
-        self.connection = pika.BlockingConnection(pika.ConnectionParameters(host=host))
-        self.channel = self.connection.channel()
-        self.queue_name = queue_name
-        self.channel.queue_declare(queue=self.queue_name)
-
-    def send(self, message):
-        """
-        Sends a message to the queue.
-        If the connection to the middleware is lost, it raises MessageMiddlewareDisconnectedError.
-        If an internal error occurs that cannot be resolved, it raises MessageMiddlewareMessageError.
-        """
-        try:
-            self.channel.basic_publish(
-                exchange="", routing_key=self.queue_name, body=message
-            )
-        except RABBITMQ_CONNECTION_ERRORS as e:
-            raise MessageMiddlewareDisconnectedError(
-                f"The connection to the middleware was lost: {e}"
-            )
-        except Exception as e:
-            raise MessageMiddlewareMessageError(
-                f"An internal error occurred while sending: {e}"
-            )
+class MessageMiddlewareRabbitMQBase:
 
     def start_consuming(self, on_message_callback):
         """
@@ -101,7 +73,83 @@ class MessageMiddlewareQueueRabbitMQ(MessageMiddlewareQueue):
             )
 
 
-class MessageMiddlewareExchangeRabbitMQ(MessageMiddlewareExchange):
+class MessageMiddlewareQueueRabbitMQ(
+    MessageMiddlewareRabbitMQBase, MessageMiddlewareQueue
+):
+
+    def __init__(self, host, queue_name):
+        """
+        Initializes the connection to the RabbitMQ server and declares the queue.
+        """
+        self.connection = pika.BlockingConnection(pika.ConnectionParameters(host=host))
+        self.channel = self.connection.channel()
+        self.queue_name = queue_name
+        self.channel.queue_declare(queue=self.queue_name)
+
+    def send(self, message):
+        """
+        Sends a message to the queue.
+        If the connection to the middleware is lost, it raises MessageMiddlewareDisconnectedError.
+        If an internal error occurs that cannot be resolved, it raises MessageMiddlewareMessageError.
+        """
+        try:
+            self.channel.basic_publish(
+                exchange="", routing_key=self.queue_name, body=message
+            )
+        except RABBITMQ_CONNECTION_ERRORS as e:
+            raise MessageMiddlewareDisconnectedError(
+                f"The connection to the middleware was lost: {e}"
+            )
+        except Exception as e:
+            raise MessageMiddlewareMessageError(
+                f"An internal error occurred while sending: {e}"
+            )
+
+
+class MessageMiddlewareExchangeRabbitMQ(
+    MessageMiddlewareRabbitMQBase, MessageMiddlewareExchange
+):
 
     def __init__(self, host, exchange_name, routing_keys):
-        pass
+        """
+        Initializes the connection to the RabbitMQ server, declares the exchange and binds a temporary queue to the exchange with the specified routing keys.
+        """
+        self.connection = pika.BlockingConnection(pika.ConnectionParameters(host=host))
+        self.channel = self.connection.channel()
+        self.exchange_name = exchange_name
+        self.routing_keys = routing_keys
+
+        self.channel.exchange_declare(
+            exchange=self.exchange_name, exchange_type="direct"
+        )
+        result = self.channel.queue_declare(queue="", exclusive=True)
+        self.queue_name = result.method.queue
+
+        for routing_key in self.routing_keys:
+            self.channel.queue_bind(
+                exchange=self.exchange_name,
+                queue=self.queue_name,
+                routing_key=routing_key,
+            )
+
+    def send(self, message):
+        """
+        Sends a message to the exchange with the specified routing keys.
+        If the connection to the middleware is lost, it raises MessageMiddlewareDisconnectedError.
+        If an internal error occurs that cannot be resolved, it raises MessageMiddlewareMessageError.
+        """
+        try:
+            for routing_key in self.routing_keys:
+                self.channel.basic_publish(
+                    exchange=self.exchange_name,
+                    routing_key=routing_key,
+                    body=message,
+                )
+        except RABBITMQ_CONNECTION_ERRORS as e:
+            raise MessageMiddlewareDisconnectedError(
+                f"The connection to the middleware was lost: {e}"
+            )
+        except Exception as e:
+            raise MessageMiddlewareMessageError(
+                f"An internal error occurred while sending: {e}"
+            )
